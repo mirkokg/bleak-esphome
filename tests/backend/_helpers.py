@@ -25,11 +25,11 @@ ESP_NAME = "proxy"
 BLE_ADDRESS = "CC:BB:AA:DD:EE:FF"
 
 
-def make_ble_device() -> BLEDevice:
+def make_ble_device(address_type: int = 1) -> BLEDevice:
     """Return the standard remote BLE device used by tests."""
     return generate_ble_device(
         BLE_ADDRESS,
-        details={"source": ESP_MAC_ADDRESS, "address_type": 1},
+        details={"source": ESP_MAC_ADDRESS, "address_type": address_type},
     )
 
 
@@ -64,6 +64,7 @@ def make_bleak_client(
     *,
     pair: bool = False,
     free_slots: int = 10,
+    address_type: int = 1,
 ) -> tuple[BleakClient, ESPHomeClient]:
     """
     Build a ``BleakClient`` plus its bound ``ESPHomeClient`` backend.
@@ -72,7 +73,7 @@ def make_bleak_client(
     callers can drive ``connect()`` without manually wiring connection limits.
     """
     bleak_client = BleakClient(
-        make_ble_device(),
+        make_ble_device(address_type),
         backend=_make_client_backend(client_data),
         pair=pair,
     )
