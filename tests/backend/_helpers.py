@@ -147,11 +147,7 @@ def patch_get_services(
 async def fetch_services(
     client: ESPHomeClient,
     payload: ESPHomeBluetoothGATTServices,
-    *,
-    dangerous_use_bleak_cache: bool = False,
 ) -> BleakGATTServiceCollection:
     """Patch the GATT services call and return the resolved service collection."""
     with patch_get_services(client, payload):
-        return await client._get_services(
-            dangerous_use_bleak_cache=dangerous_use_bleak_cache,
-        )
+        return await client._get_services()

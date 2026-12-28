@@ -96,9 +96,9 @@ ready). It is _not_ a host-side cache problem.
 
 Retry the connection. If the failure is reproducible against the same
 peripheral, the bug is on the peripheral or the proxy — not in
-`bleak-esphome`. The local service cache is consulted only when
-`REMOTE_CACHING` (or `dangerous_use_bleak_cache`) is set _and_ a cached
-collection exists, so clearing it does not help here.
+`bleak-esphome`. The local service cache is consulted only when the caller
+passed `dangerous_use_bleak_cache`, the proxy advertises `REMOTE_CACHING`, and
+a cached collection and MTU exist, so clearing it does not help here.
 
 ## Connections drop repeatedly with `reason 0x100` or `0x3e`
 

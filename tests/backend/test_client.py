@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
@@ -11,6 +12,8 @@ from aioesphomeapi import (
     APIConnectionError,
     BluetoothDevicePairing,
     BluetoothDeviceUnpairing,
+    BluetoothGATTCharacteristic,
+    BluetoothGATTService,
     BluetoothProxyFeature,
     ESPHomeBluetoothGATTServices,
 )
@@ -297,12 +300,14 @@ async def test_bleak_client_cached_get_services_and_read_write(
     bleak_client, client = bleak_pair
     client._is_connected = True
     with patch_get_services(client, esphome_bluetooth_gatt_services):
-        await client._get_services(dangerous_use_bleak_cache=True)
+        await client._get_services()
         services = bleak_client.services
 
     assert services is not None
 
-    await client._get_services(dangerous_use_bleak_cache=True)
+    cached = client._cache.get_gatt_services_cache(client._address_as_int)
+    assert cached is services
+    await client._get_services(cached_services=cached)
     services2 = bleak_client.services
     assert services2 is not None
     assert services2 == services
@@ -2275,3 +2280,117 @@ async def test_connect_error_response_clears_the_timeout_streak(
 
     # Back to one: the streak was cleared by the error response.
     assert device.async_note_connect_timeout(address) == 1
+
+
+def _gatt_services_with_char_at(handle: int) -> ESPHomeBluetoothGATTServices:
+    """Return a one-characteristic GATT database placing it at ``handle``."""
+    return ESPHomeBluetoothGATTServices(
+        address=BLE_ADDRESS_AS_INT,
+        services=[
+            BluetoothGATTService(
+                uuid="0000180a-0000-1000-8000-00805f9b34fb",
+                handle=1,
+                characteristics=[
+                    BluetoothGATTCharacteristic(
+                        uuid=PRIMARY_CHAR_UUID,
+                        handle=handle,
+                        properties=0x02 | 0x08,
+                    )
+                ],
+            )
+        ],
+    )
+
+
+@contextlib.contextmanager
+def _patch_proxy_gatt(client: ESPHomeClient) -> Iterator[tuple[Mock, Mock, Mock]]:
+    """
+    Patch a proxy that accepts every connect and reports an MTU of 23.
+
+    Yields ``(mock_connect, mock_get_services, mock_write)``; set the
+    get-services return value to the database the proxy discovered.
+    """
+
+    async def _connect(address: int, on_state: Any, **kwargs: Any) -> Mock:
+        on_state(True, 23, 0)
+        return Mock()
+
+    with (
+        patch.object(
+            client._client, "bluetooth_device_connect", side_effect=_connect
+        ) as mock_connect,
+        patch.object(client._client, "bluetooth_device_disconnect"),
+        patch.object(client._client, "bluetooth_gatt_get_services") as mock_services,
+        patch.object(client._client, "bluetooth_gatt_write") as mock_write,
+    ):
+        yield mock_connect, mock_services, mock_write
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dangerous_use_bleak_cache", "remote_caching", "keep_cached_mtu"),
+    [
+        (False, True, True),
+        (True, False, True),
+        (True, True, False),
+    ],
+    ids=["default", "no_remote_caching", "no_cached_mtu"],
+)
+async def test_reconnect_without_has_cache_uses_rediscovered_services(
+    bleak_pair: tuple[BleakClient, ESPHomeClient],
+    dangerous_use_bleak_cache: bool,
+    remote_caching: bool,
+    keep_cached_mtu: bool,
+) -> None:
+    """
+    A connect that lets the proxy rediscover reads that fresh database.
+
+    The services cached from an earlier connection to the same address must
+    not be reused, and the cache entry is replaced with the new database.
+    """
+    bleak_client, client = bleak_pair
+    with _patch_proxy_gatt(client) as (mock_connect, mock_services, mock_write):
+        mock_services.return_value = _gatt_services_with_char_at(0x10)
+        await bleak_client.connect()
+        await bleak_client.disconnect()
+
+        if not remote_caching:
+            client._feature_flags &= ~BluetoothProxyFeature.REMOTE_CACHING.value
+        if not keep_cached_mtu:
+            client._cache.clear_gatt_mtu_cache(BLE_ADDRESS_AS_INT)
+        mock_services.reset_mock()
+        mock_services.return_value = _gatt_services_with_char_at(0x28)
+        await bleak_client.connect(dangerous_use_bleak_cache=dangerous_use_bleak_cache)
+        await bleak_client.write_gatt_char(PRIMARY_CHAR_UUID, b"\x01", response=True)
+        services = bleak_client.services
+        await bleak_client.disconnect()
+
+    assert mock_connect.call_args.kwargs["has_cache"] is False
+    mock_services.assert_awaited_once_with(BLE_ADDRESS_AS_INT)
+    char = services.get_characteristic(PRIMARY_CHAR_UUID)
+    assert char is not None
+    assert char.handle == 0x28
+    mock_write.assert_awaited_once_with(BLE_ADDRESS_AS_INT, 0x28, b"\x01", True)
+    assert client._cache.get_gatt_services_cache(BLE_ADDRESS_AS_INT) is services
+
+
+@pytest.mark.asyncio
+async def test_reconnect_with_dangerous_cache_skips_rediscovery(
+    bleak_pair: tuple[BleakClient, ESPHomeClient],
+) -> None:
+    """Opting into the cache sends ``has_cache`` and reuses the cached services."""
+    bleak_client, client = bleak_pair
+    with _patch_proxy_gatt(client) as (mock_connect, mock_services, _mock_write):
+        mock_services.return_value = _gatt_services_with_char_at(0x10)
+        await bleak_client.connect()
+        await bleak_client.disconnect()
+        cached = client._cache.get_gatt_services_cache(BLE_ADDRESS_AS_INT)
+
+        mock_services.reset_mock()
+        await bleak_client.connect(dangerous_use_bleak_cache=True)
+        services = bleak_client.services
+        await bleak_client.disconnect()
+
+    assert mock_connect.call_args.kwargs["has_cache"] is True
+    mock_services.assert_not_called()
+    assert services is cached
