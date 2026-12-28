@@ -477,12 +477,16 @@ class ESPHomeClient(BaseBleakClient):
         cache = self._cache
 
         self._mtu = cache.get_gatt_mtu_cache(self._address_as_int)
-        has_cache = bool(
+        # Cached services may only be used for a connect that told the proxy
+        # to skip discovery; otherwise the proxy's fresh database is read.
+        cached_services: BleakGATTServiceCollection | None = None
+        if (
             dangerous_use_bleak_cache
             and self._feature_flags & BluetoothProxyFeature.REMOTE_CACHING.value
-            and cache.get_gatt_services_cache(self._address_as_int)
             and self._mtu
-        )
+        ):
+            cached_services = cache.get_gatt_services_cache(self._address_as_int)
+        has_cache = cached_services is not None
         connected_future: asyncio.Future[bool] = self._loop.create_future()
 
         timeout = kwargs.get("timeout", self._timeout)
@@ -555,9 +559,7 @@ class ESPHomeClient(BaseBleakClient):
         try:
             if pair:
                 await self._pair()
-            await self._get_services(
-                dangerous_use_bleak_cache=dangerous_use_bleak_cache
-            )
+            await self._get_services(cached_services=cached_services)
         except Exception:
             # Release, then settle before the retry; never mask the
             # original error.
@@ -654,24 +656,24 @@ class ESPHomeClient(BaseBleakClient):
             raise BleakError(f"Unpairing failed due to error: {response.error}")
 
     async def _get_services(
-        self, dangerous_use_bleak_cache: bool = False, **kwargs: Any
+        self, cached_services: BleakGATTServiceCollection | None = None
     ) -> BleakGATTServiceCollection:
         """
         Populate ``self.services`` from the on-host cache or the proxy.
 
         Must only be called by ``connect()`` while the GATT connection is
         up; ``_raise_if_not_connected()`` enforces the latter.
+
+        Args:
+            cached_services: The collection ``connect()`` sent ``has_cache``
+                for, so the proxy skipped discovery. ``None`` means the proxy
+                rediscovered and its fresh database is read and cached.
+
         """
         self._raise_if_not_connected()
         address_as_int = self._address_as_int
         cache = self._cache
-        # If the connection version >= 3, we must use the cache
-        # because the esp has already wiped the services list to
-        # save memory.
-        if (
-            self._feature_flags & BluetoothProxyFeature.REMOTE_CACHING.value
-            or dangerous_use_bleak_cache
-        ) and (cached_services := cache.get_gatt_services_cache(address_as_int)):
+        if cached_services is not None:
             _LOGGER.debug("%s: Cached services hit", self._description)
             self.services = cached_services
             return self.services

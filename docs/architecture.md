@@ -86,8 +86,9 @@ That bitmask drives every subsequent decision:
   binds the `APIClient` to the scanner so `habluetooth` can request bounded on-demand
   active-scan windows (see "On-demand active scanning" below).
 - `REMOTE_CACHING` — gates the cached-services hint sent on connect. When unset the
-  hint is forced off, so the proxy re-discovers services on every connect; the
-  on-host LRU cache still works.
+  hint is forced off, so the proxy re-discovers services on every connect and the
+  host reads that fresh database. The on-host LRU cache is reused only when the
+  hint was sent, i.e. the caller passed `dangerous_use_bleak_cache`.
 - `PAIRING` — required for `BleakClient.pair` and `unpair`. If unset, those calls
   raise `NotImplementedError` rather than silently no-oping.
 - `CACHE_CLEARING` — required for {ref}`usage`'s `clear_cache()` extension.
