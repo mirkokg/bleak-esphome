@@ -248,12 +248,15 @@ async def test_on_bluetooth_connection_state_preserves_cached_mtu(
     cached_mtu = 100
     reported_mtu = 23
     client._mtu = cached_mtu
-    client._cache.clear_gatt_mtu_cache(client._address_as_int)
+    client._cache.clear_gatt_mtu_cache(client._address_as_int, client._address_type)
     fut: asyncio.Future[bool] = client._loop.create_future()
     client._on_bluetooth_connection_state(fut, True, reported_mtu, 0)
     assert fut.result() is True
     assert client._mtu == cached_mtu
-    assert client._cache.get_gatt_mtu_cache(client._address_as_int) is None
+    assert (
+        client._cache.get_gatt_mtu_cache(client._address_as_int, client._address_type)
+        is None
+    )
 
 
 @pytest.mark.asyncio

@@ -11,6 +11,8 @@ from aioesphomeapi import (
     APIConnectionError,
     BluetoothDevicePairing,
     BluetoothDeviceUnpairing,
+    BluetoothGATTCharacteristic,
+    BluetoothGATTService,
     BluetoothProxyFeature,
     ESPHomeBluetoothGATTServices,
 )
@@ -2275,3 +2277,129 @@ async def test_connect_error_response_clears_the_timeout_streak(
 
     # Back to one: the streak was cleared by the error response.
     assert device.async_note_connect_timeout(address) == 1
+
+
+def _services_with_primary_char_at(handle: int) -> ESPHomeBluetoothGATTServices:
+    """Return a GATT map exposing ``PRIMARY_CHAR_UUID`` at ``handle``."""
+    return ESPHomeBluetoothGATTServices(
+        address=BLE_ADDRESS_AS_INT,
+        services=[
+            BluetoothGATTService(
+                uuid="0000fff0-0000-1000-8000-00805f9b34fb",
+                handle=1,
+                characteristics=[
+                    BluetoothGATTCharacteristic(
+                        uuid=PRIMARY_CHAR_UUID, handle=handle, properties=10
+                    )
+                ],
+            )
+        ],
+    )
+
+
+async def _connect_and_disconnect(
+    client_data: ESPHomeClientData,
+    *,
+    address_type: int,
+    services: ESPHomeBluetoothGATTServices,
+    reported_mtu: int,
+    dangerous_use_bleak_cache: bool,
+) -> tuple[Any, int, int]:
+    """
+    Connect, write and read ``PRIMARY_CHAR_UUID``, then disconnect.
+
+    Returns the connect RPC mock, the handle the write and read were sent to,
+    and the MTU the link ended up with.
+    """
+    bleak_client, client = make_bleak_client(client_data, address_type=address_type)
+    with (
+        patch_connect_rpcs(client) as (mock_connect, _),
+        patch_get_services(client, services),
+        patch.object(client._client, "bluetooth_gatt_write") as mock_write,
+        patch.object(client._client, "bluetooth_gatt_read") as mock_read,
+        patch.object(client._client, "bluetooth_device_disconnect"),
+    ):
+        task, callback = await start_connect(
+            bleak_client,
+            mock_connect,
+            dangerous_use_bleak_cache=dangerous_use_bleak_cache,
+        )
+        callback(True, reported_mtu, 0)
+        await task
+        char = bleak_client.services.get_characteristic(PRIMARY_CHAR_UUID)
+        assert char is not None
+        assert char.max_write_without_response_size == (
+            client.mtu_size - GATT_HEADER_SIZE
+        )
+        await bleak_client.write_gatt_char(char, b"\x01", response=True)
+        await bleak_client.read_gatt_char(char)
+        mtu = client.mtu_size
+        await bleak_client.disconnect()
+
+    mock_write.assert_called_once_with(BLE_ADDRESS_AS_INT, char.handle, b"\x01", True)
+    mock_read.assert_called_once_with(BLE_ADDRESS_AS_INT, char.handle, 30)
+    return mock_connect, char.handle, mtu
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("first_type", "second_type"), [(0, 1), (1, 0)])
+@pytest.mark.parametrize("dangerous_use_bleak_cache", [False, True])
+async def test_gatt_cache_is_not_shared_across_address_types(
+    client_data: ESPHomeClientData,
+    first_type: int,
+    second_type: int,
+    dangerous_use_bleak_cache: bool,
+) -> None:
+    """
+    A peer with the same address but another address type gets its own GATT map.
+
+    Public and random addresses can share the same 48 bits while belonging to
+    different peripherals, so neither the cached services nor the cached MTU
+    of one may be used on a link opened to the other.
+    """
+    await _connect_and_disconnect(
+        client_data,
+        address_type=first_type,
+        services=_services_with_primary_char_at(16),
+        reported_mtu=185,
+        dangerous_use_bleak_cache=dangerous_use_bleak_cache,
+    )
+
+    mock_connect, handle, mtu = await _connect_and_disconnect(
+        client_data,
+        address_type=second_type,
+        services=_services_with_primary_char_at(41),
+        reported_mtu=23,
+        dangerous_use_bleak_cache=dangerous_use_bleak_cache,
+    )
+
+    assert mock_connect.call_args.kwargs["address_type"] == second_type
+    assert mock_connect.call_args.kwargs["has_cache"] is False
+    assert handle == 41
+    assert mtu == 23
+
+
+@pytest.mark.asyncio
+async def test_gatt_cache_is_reused_for_the_same_address_type(
+    client_data: ESPHomeClientData,
+) -> None:
+    """A reconnect to the same address and type reuses the cached map and MTU."""
+    await _connect_and_disconnect(
+        client_data,
+        address_type=1,
+        services=_services_with_primary_char_at(16),
+        reported_mtu=185,
+        dangerous_use_bleak_cache=True,
+    )
+
+    mock_connect, handle, mtu = await _connect_and_disconnect(
+        client_data,
+        address_type=1,
+        services=_services_with_primary_char_at(41),
+        reported_mtu=23,
+        dangerous_use_bleak_cache=True,
+    )
+
+    assert mock_connect.call_args.kwargs["has_cache"] is True
+    assert handle == 16
+    assert mtu == 185

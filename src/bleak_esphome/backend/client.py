@@ -399,7 +399,9 @@ class ESPHomeClient(BaseBleakClient):
             self._is_connected = True
             if not self._mtu:
                 self._mtu = mtu
-                self._cache.set_gatt_mtu_cache(self._address_as_int, mtu)
+                self._cache.set_gatt_mtu_cache(
+                    self._address_as_int, self._address_type, mtu
+                )
 
         if error:
             try:
@@ -475,12 +477,14 @@ class ESPHomeClient(BaseBleakClient):
         """
         await self._wait_for_free_connection_slot(CONNECT_FREE_SLOT_TIMEOUT)
         cache = self._cache
+        address_as_int = self._address_as_int
+        address_type = self._address_type
 
-        self._mtu = cache.get_gatt_mtu_cache(self._address_as_int)
+        self._mtu = cache.get_gatt_mtu_cache(address_as_int, address_type)
         has_cache = bool(
             dangerous_use_bleak_cache
             and self._feature_flags & BluetoothProxyFeature.REMOTE_CACHING.value
-            and cache.get_gatt_services_cache(self._address_as_int)
+            and cache.get_gatt_services_cache(address_as_int, address_type)
             and self._mtu
         )
         connected_future: asyncio.Future[bool] = self._loop.create_future()
@@ -492,14 +496,14 @@ class ESPHomeClient(BaseBleakClient):
                 try:
                     self._cancel_connection_state = (
                         await self._client.bluetooth_device_connect(
-                            self._address_as_int,
+                            address_as_int,
                             partial(
                                 self._on_bluetooth_connection_state, connected_future
                             ),
                             timeout=timeout,
                             has_cache=has_cache,
                             feature_flags=self._feature_flags,
-                            address_type=self._address_type,
+                            address_type=address_type,
                         )
                     )
                 except asyncio.CancelledError:
@@ -664,6 +668,7 @@ class ESPHomeClient(BaseBleakClient):
         """
         self._raise_if_not_connected()
         address_as_int = self._address_as_int
+        address_type = self._address_type
         cache = self._cache
         # If the connection version >= 3, we must use the cache
         # because the esp has already wiped the services list to
@@ -671,7 +676,11 @@ class ESPHomeClient(BaseBleakClient):
         if (
             self._feature_flags & BluetoothProxyFeature.REMOTE_CACHING.value
             or dangerous_use_bleak_cache
-        ) and (cached_services := cache.get_gatt_services_cache(address_as_int)):
+        ) and (
+            cached_services := cache.get_gatt_services_cache(
+                address_as_int, address_type
+            )
+        ):
             _LOGGER.debug("%s: Cached services hit", self._description)
             self.services = cached_services
             return self.services
@@ -726,7 +735,7 @@ class ESPHomeClient(BaseBleakClient):
 
         self.services = services
         _LOGGER.debug("%s: Cached services saved", self._description)
-        cache.set_gatt_services_cache(address_as_int, services)
+        cache.set_gatt_services_cache(address_as_int, address_type, services)
         return services
 
     @api_error_as_bleak_error
@@ -741,8 +750,8 @@ class ESPHomeClient(BaseBleakClient):
         was cleared.
         """
         cache = self._cache
-        cache.clear_gatt_services_cache(self._address_as_int)
-        cache.clear_gatt_mtu_cache(self._address_as_int)
+        cache.clear_gatt_services_cache(self._address_as_int, self._address_type)
+        cache.clear_gatt_mtu_cache(self._address_as_int, self._address_type)
         if not self._feature_flags & BluetoothProxyFeature.CACHE_CLEARING.value:
             _LOGGER.warning(
                 "On device cache clear is not available with this ESPHome version; "
